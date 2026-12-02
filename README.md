@@ -21,15 +21,19 @@ Command-line tool Python untuk mengumpulkan domain dari sumber publik berdasarka
 - Pencarian berdasarkan keyword melalui URLScan.
 - Pencarian domain berdasarkan satu atau beberapa TLD.
 - Pengambilan domain dari halaman TopMillion secara otomatis.
+- Pengambilan daftar domain populer Tranco dengan batas jumlah yang dipilih.
 - Deduplikasi domain secara otomatis.
 - Proxy opsional untuk menu keyword, termasuk rotasi proxy ketika menerima `429`.
-- File keyword dan proxy dipilih melalui dialog file Windows.
+- Resume job keyword/TLD/halaman melalui checkpoint.
+- Ekspor CSV/JSON dengan sumber, query, waktu ditemukan, dan status validasi.
+- CLI tanpa dialog file untuk Linux, VPS, Docker, dan automation.
+- Filter TLD, domain yang dikecualikan, panjang hostname, timeout, dan worker.
 
 ## Persyaratan
 
 - Python 3.8 atau lebih baru.
-- Koneksi internet.
-- Tkinter, untuk dialog pemilihan file.
+- Koneksi internet untuk mengambil sumber publik.
+- Tkinter hanya diperlukan jika memakai dialog file menu interaktif.
 - `requests`.
 - `colorama`.
 - Dukungan SOCKS memerlukan `requests[socks]`.
@@ -67,6 +71,63 @@ pip install "requests[socks]"
 python main.py
 ```
 
+### CLI tanpa dialog
+
+CLI menerima file secara langsung dan tidak memerlukan Tkinter:
+
+```bash
+python main.py --mode keyword --input keyword.txt --resume
+python main.py --mode tld --tld com,net --source azstats --workers 10 --resume
+python main.py --mode tld --tld com,org --source topsitessearch --pages 10
+python main.py --mode date --from 2026-01-01 --to 2026-01-03
+python main.py --mode random --resume
+python main.py --mode tranco --limit 10000 --resume
+python main.py --mode export --format csv --export-path Result/domains.csv
+```
+
+Tambahkan `--format csv` atau `--format json` ke mode pengambilan untuk
+membuat ekspor setelah job selesai. Ekspor memuat `domain`, `source`, `query`,
+`found_at`, dan `validation`. Nilai `validation` adalah `not checked`; tool
+tidak melakukan pengecekan DNS atau HTTP pada domain.
+
+Contoh filter dan proxy:
+
+```bash
+python main.py --mode keyword --input keyword.txt --proxy proxies.txt \
+  --exclude-file exclude.txt --filter-tld com,org --min-domain-length 8
+```
+
+Gunakan `--help` untuk semua opsi. Worker dibatasi maksimum 100. Rentang tanggal
+default maksimum 31 hari agar tidak mengirim request dalam jumlah besar; ubah
+dengan `--max-date-range-days` atau config.
+
+### Config JSON
+
+```json
+{
+  "output_dir": "Result",
+  "workers": 10,
+  "request_timeout": 15,
+  "keyword_timeout": 20,
+  "max_date_range_days": 31,
+  "proxy_file": "proxies.txt",
+  "source": "azstats",
+  "filter_tlds": ["com", "org"],
+  "exclude_domains": ["example.com"],
+  "min_domain_length": 0
+}
+```
+
+Jalankan dengan `--config config.json`. Opsi CLI yang diberikan mengganti nilai
+config yang sama.
+
+### Resume
+
+Tambahkan `--resume` pada mode keyword, TLD, atau random. Checkpoint berada di
+`Result/checkpoint.json` atau direktori output yang dipilih. Hanya task sukses
+yang ditandai. Untuk memulai ulang, hapus checkpoint atau pilih path berbeda
+dengan `--checkpoint`.
+
 Menu yang tersedia:
 
 ```text
@@ -76,6 +137,7 @@ Menu yang tersedia:
 [4] Grabber By TLD (pagesinventory.com)
 [5] Grabber By TLD (topsitessearch.com)
 [6] Grabber Domain Random (www.topmillion.net)
+[7] Grabber Popular Domains (Tranco)
 ```
 
 ## Penggunaan
@@ -89,7 +151,7 @@ From Date: 2025-01-01
 To Date: 2025-01-03
 ```
 
-Tanggal awal tidak boleh lebih besar daripada tanggal akhir. Tool mengambil halaman tanggal terlebih dahulu, kemudian mengambil domain dari halaman yang ditemukan.
+Tanggal awal tidak boleh lebih besar daripada tanggal akhir. Tool mengambil halaman tanggal terlebih dahulu, kemudian mengambil domain dari halaman yang ditemukan. Rentang default maksimum adalah 31 hari; ubah melalui config atau opsi CLI.
 
 ### 2. Grabber By Keyword
 
@@ -102,7 +164,7 @@ technology
 gaming
 ```
 
-Baris kosong diabaikan. Satu keyword dikirim sebagai satu query URLScan, bukan satu request untuk setiap kata di dalam keyword. Progress ditampilkan dengan format:
+Baris kosong diabaikan. Satu keyword dikirim sebagai satu query URLScan. Jika URLScan berhasil tetapi tidak memberi hasil, tool mencoba Certificate Transparency melalui `crt.sh`. Progress ditampilkan dengan format:
 
 ```text
 [1/4] Searching keyword shop via URLScan...
@@ -110,7 +172,7 @@ Baris kosong diabaikan. Satu keyword dikirim sebagai satu query URLScan, bukan s
 
 #### Pilihan proxy
 
-Sebelum pencarian dimulai, tool menanyakan:
+Sebelum pencarian dimulai dari menu, tool menanyakan:
 
 ```text
 Use proxy? (y/n):
@@ -130,7 +192,7 @@ Alamat tanpa skema juga diterima dan dianggap sebagai proxy HTTP:
 127.0.0.1:8080
 ```
 
-Proxy digunakan bergantian. Jika proxy aktif menerima status `429`, tool langsung mencoba proxy berikutnya untuk request yang sama. Jika seluruh proxy terkena rate limit, tool menunggu maksimal 60 detik sebelum melanjutkan ke keyword berikutnya. Tanpa proxy, URLScan yang mengembalikan `429` juga dapat menyebabkan jeda sebelum proses dilanjutkan.
+Proxy digunakan bergantian. Jika proxy menerima status `429`, tool mencoba proxy berikutnya untuk request yang sama. URLScan yang tetap memberi status `429` dicoba ulang untuk keyword yang sama hingga tiga kali sesuai header `Retry-After` (maksimum tunggu 120 detik per percobaan).
 
 > Catatan: proxy harus dapat digunakan dan memiliki akses internet. Proxy yang lambat, mati, atau menolak HTTPS dapat menghasilkan timeout atau `ConnectionError`.
 
@@ -169,13 +231,21 @@ Semua TLD diproses untuk jumlah halaman yang dipilih. Menu ini menggunakan jumla
 
 Pilih menu `6`. Tool mengambil daftar halaman dari TopMillion, lalu mengambil domain dari setiap halaman secara otomatis.
 
+### 7. Grabber Popular Domains — Tranco
+
+Pilih menu `7`, lalu tentukan jumlah domain yang akan diambil (default 10.000,
+maksimum 1.000.000). Tranco menyediakan daftar peringkat harian berisi domain
+populer; hasil ini melengkapi sumber TopMillion dan bukan pencarian atas seluruh
+domain yang terdaftar. CLI setara: `python main.py --mode tranco --limit 10000`.
+
 ## Deduplikasi Domain
 
 Semua hasil dinormalisasi sebelum disimpan:
 
 - Huruf besar diubah menjadi huruf kecil.
 - Skema `http://` dan `https://` dihapus.
-- Path, query, fragment, dan titik terakhir dihapus.
+- Port, path, query, fragment, wildcard, dan titik terakhir dibersihkan.
+- Label hostname, TLD, serta IDN divalidasi; nilai yang tidak valid dibuang.
 - Domain yang sama di dalam response tidak ditulis berulang.
 - Domain yang sudah ada di file hasil tidak ditambahkan kembali.
 
@@ -203,8 +273,9 @@ Folder `Result` dibuat otomatis ketika program dijalankan.
 | `Result/domain_keyword.txt` | Menu 2 |
 | `Result/grab_tld.txt` | Menu 3, 4, dan 5 |
 | `Result/Random-Domain.txt` | Menu 6 |
+| `Result/Tranco-Domain.txt` | Menu 7 |
 
-File hasil dipertahankan dan domain baru ditambahkan ke file yang sama. Deduplikasi juga membaca isi file lama. Untuk memulai dari kosong, buat backup lalu hapus file hasil yang sesuai sebelum menjalankan menu.
+File hasil dipertahankan dan domain baru ditambahkan ke file yang sama. Metadata untuk domain baru disimpan di file `.metadata.jsonl` di samping hasil teks, lalu dipakai saat ekspor. Deduplikasi membaca isi file lama. Untuk memulai dari kosong, buat backup lalu hapus file hasil, file metadata terkait, dan checkpoint sebelum menjalankan ulang.
 
 ## Troubleshooting
 
@@ -243,8 +314,8 @@ Tool menampilkan status error di terminal. Jangan mengulang request secara agres
 Untuk menu keyword:
 
 - Dengan proxy, tool mencoba proxy berikutnya secara otomatis.
-- Jika semua proxy terkena rate limit, tool menunggu dan kemudian melanjutkan.
-- Tanpa proxy, tunggu sampai batas rate limit sumber berkurang.
+- URLScan mencoba ulang keyword yang sama hingga tiga kali mengikuti `Retry-After`, dengan waktu tunggu maksimum 120 detik per percobaan.
+- Jika semua percobaan gagal, keyword ditandai gagal dan tidak masuk checkpoint agar bisa dicoba lagi.
 - Kurangi jumlah keyword atau jalankan file keyword secara bertahap.
 
 ### File output belum ada
